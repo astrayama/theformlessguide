@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import FindYourGuide from './FindYourGuide';
 
 const guides = [
@@ -123,34 +122,30 @@ function ChatModal({ guide, onClose }) {
     setMessages(prev => [...prev, { role: 'user', text: userText }]);
     setLoading(true);
 
-    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
     const history = messages.slice(1).map(m => ({
       role: m.role === 'user' ? 'user' : 'model',
-      parts: [{ text: m.text }],
+      text: m.text,
     }));
 
-    const tryModel = async (modelName) => {
-      const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction: guide.systemPrompt });
-      const chat = model.startChat({ history });
-      const result = await chat.sendMessage(userText);
-      return result.response.text();
-    };
-
     try {
-      if (!apiKey) throw new Error('no-key');
-      const text = await tryModel('gemini-2.5-flash');
-      setMessages(prev => [...prev, { role: 'assistant', text }]);
+      // The Gemini key lives server-side in /api/guide-chat (GEMINI_API_KEY
+      // env var). Never put it in a VITE_ variable: those are inlined into
+      // the public bundle.
+      const res = await fetch('/api/guide-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guideId: guide.id, history, message: userText }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.text) throw new Error(data.error || 'request-failed');
+      setMessages(prev => [...prev, { role: 'assistant', text: data.text }]);
     } catch (err) {
-      const isQuota = err.message?.includes('429') || err.message?.includes('quota');
-      const isNoKey = err.message === 'no-key';
+      const isQuota = err.message === 'quota';
       setMessages(prev => [...prev, {
         role: 'assistant',
-        text: isNoKey
-          ? 'No API key configured. Add VITE_GEMINI_API_KEY to your environment.'
-          : isQuota
-          ? 'The API quota has been reached for today. Please add billing to your Google Cloud project at console.cloud.google.com, or try again tomorrow when the free tier resets.'
-          : 'Something went wrong reaching the API. Please try again in a moment.',
+        text: isQuota
+          ? 'The guides have reached their limit for today. Please try again tomorrow.'
+          : 'Something went wrong reaching the guide. Please try again in a moment.',
       }]);
     } finally {
       setLoading(false);
